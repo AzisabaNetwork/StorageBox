@@ -41,6 +41,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import xyz.acrylicstyle.storageBox.gui.ShopScreen;
 import xyz.acrylicstyle.storageBox.listener.McMMOListener;
+import xyz.acrylicstyle.storageBox.listener.McMMOReplantGuard;
 import xyz.acrylicstyle.storageBox.listener.MyPetListener;
 import xyz.acrylicstyle.storageBox.network.PacketListener;
 import xyz.acrylicstyle.storageBox.utils.StorageBox;
@@ -107,6 +108,8 @@ public class StorageBoxPlugin extends JavaPlugin implements Listener {
             }
             if (Bukkit.getPluginManager().isPluginEnabled("mcMMO")) {
                 Bukkit.getPluginManager().registerEvents(new McMMOListener(), this);
+                // registered after mcMMO's own listeners, so its MONITOR handler runs after mcMMO's replant
+                Bukkit.getPluginManager().registerEvents(new McMMOReplantGuard(this), this);
             } else {
                 getLogger().info("mcMMO is not enabled, skipping event registration");
             }

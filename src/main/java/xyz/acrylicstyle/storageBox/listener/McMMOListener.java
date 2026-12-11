@@ -1,88 +1,94 @@
 package xyz.acrylicstyle.storageBox.listener;
 
-import com.gmail.nossr50.datatypes.meta.BonusDropMeta;
+import com.gmail.nossr50.config.GeneralConfig;
 import com.gmail.nossr50.datatypes.skills.PrimarySkillType;
 import com.gmail.nossr50.mcMMO;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockDropItemEvent;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.metadata.MetadataValue;
+import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 import xyz.acrylicstyle.storageBox.utils.StorageBox;
 import xyz.acrylicstyle.storageBox.utils.StorageBoxUtils;
 
-import java.util.*;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
+/**
+ * Puts block drops straight into the breaking player's Storage Boxes, with mcMMO's bonus drops.
+ * <p>
+ * Current mcMMO (2.2+, the versions for 1.21.x) adds the bonus to the drop stacks itself in its LOWEST
+ * {@link BlockDropItemEvent} handler and removes the metadata there, so by the time this NORMAL handler runs the
+ * amounts are final and no metadata is left. Old mcMMO (1.15.2 era) handled the metadata later; for it the bonus is
+ * added here and the metadata removed, so mcMMO does not drop the bonus items on the ground as well.
+ */
 public class McMMOListener implements Listener {
-    @EventHandler
+    private static final String BONUS_DROPS_KEY = "mcMMO: Double Drops";
+
+    @EventHandler(ignoreCancelled = true)
     public void onBlockDropItemMcMMO(@NotNull BlockDropItemEvent e) {
-        Set<Material> uniqueMaterials = new HashSet<>();
-        boolean doNotRewardTE = false;
-        int blockCount = 0;
+        Player player = e.getPlayer();
+        List<Item> items = e.getItems();
+        if (items.isEmpty()) return;
 
-        for (Item item : e.getItems()) {
-            Material m = item.getItemStack().getType();
-            uniqueMaterials.add(m);
-            if (m.isBlock()) {
-                blockCount++;
+        Block block = e.getBlock();
+        List<MetadataValue> bonusMeta = block.getMetadata(BONUS_DROPS_KEY);
+        int bonusCount = bonusMeta.isEmpty() ? 0 : Math.max(0, bonusMeta.get(0).asInt());
+        boolean onlyRewardBlocks = false;
+        if (bonusCount > 0) {
+            // same rules as mcMMO: no bonus for container contents; with mixed drops only blocks get one
+            Set<Material> uniqueMaterials = new HashSet<>();
+            int blockCount = 0;
+            for (Item item : items) {
+                Material m = item.getItemStack().getType();
+                uniqueMaterials.add(m);
+                if (m.isBlock()) blockCount++;
             }
+            if (blockCount > 1) bonusCount = 0;
+            onlyRewardBlocks = uniqueMaterials.size() > 1;
         }
-        if (uniqueMaterials.size() > 1) {
-            doNotRewardTE = true;
+
+        PlayerInventory inventory = player.getInventory();
+        boolean collected = false;
+        for (Iterator<Item> it = items.iterator(); it.hasNext(); ) {
+            Item item = it.next();
+            ItemStack stack = item.getItemStack();
+            if (stack.getAmount() <= 0) continue;
+            Map.Entry<Integer, StorageBox> storageBox = StorageBoxUtils.getStorageBoxForType(inventory, stack);
+            if (storageBox == null) continue; // leave it to drop normally
+
+            long amount = stack.getAmount();
+            if (bonusCount > 0 && isBonusEligible(stack.getType(), onlyRewardBlocks)) amount += bonusCount;
+
+            StorageBox box = storageBox.getValue();
+            box.setAmount(box.getAmount() + amount);
+            inventory.setItem(storageBox.getKey(), box.getItemStack());
+            it.remove(); // removed from the event: it is not spawned
+            item.remove();
+            collected = true;
         }
-        int bonus = 0;
-        if (blockCount <= 1) {
-            for (Item item : e.getItems()) {
-                ItemStack is = new ItemStack(item.getItemStack());
 
-                if (is.getAmount() <= 0) continue;
-                if (!mcMMO.p.getGeneralConfig().getDoubleDropsEnabled(PrimarySkillType.MINING, is.getType())
-                        && !mcMMO.p.getGeneralConfig().getDoubleDropsEnabled(PrimarySkillType.HERBALISM, is.getType())
-                        && !mcMMO.p.getGeneralConfig().getDoubleDropsEnabled(PrimarySkillType.WOODCUTTING, is.getType()))
-                    continue;
-
-                if (doNotRewardTE) {
-                    if (!is.getType().isBlock()) {
-                        continue;
-                    }
-                }
-
-                if (!e.getBlock().getMetadata("mcMMO: Double Drops").isEmpty()) {
-                    BonusDropMeta bonusDropMeta = (BonusDropMeta) e.getBlock().getMetadata("mcMMO: Double Drops").get(0);
-                    int bonusCount = bonusDropMeta.asInt();
-
-                    for (int i = 0; i < bonusCount; i++) {
-                        if (is.getType() == Material.AIR) continue;
-                        bonus++;
-                    }
-                }
-            }
+        if (collected && !bonusMeta.isEmpty()) {
+            Plugin mcmmo = mcMMO.p;
+            if (mcmmo != null) block.removeMetadata(BONUS_DROPS_KEY, mcmmo);
         }
-        collect(e, e.getPlayer(), bonus);
     }
 
-    private void collect(@NotNull BlockDropItemEvent e, Player p, int bonus) {
-        boolean check = false;
-        List<Item> toRemove = new ArrayList<>();
-        for (Item item : e.getItems()) {
-            // if (item.getItemStack().hasItemMeta()) continue;
-            Map.Entry<Integer, StorageBox> storageBox = StorageBoxUtils.getStorageBoxForType(p.getInventory(), item.getItemStack());
-            if (storageBox == null) return;
-            e.setCancelled(true);
-            check = true;
-            long amount = item.getItemStack().getAmount();
-            item.remove();
-            // player.playSound(player.getLocation(), Sound.ENTITY_ITEM_PICKUP, 0.8F, 1.9F);
-            storageBox.getValue().setAmount(storageBox.getValue().getAmount() + amount + bonus);
-            p.getInventory().setItem(storageBox.getKey(), storageBox.getValue().getItemStack());
-            toRemove.add(item);
-        }
-        e.getItems().removeAll(toRemove);
-        if (e.getBlock().hasMetadata("mcMMO: Double Drops") && check)
-            e.getBlock().removeMetadata("mcMMO: Double Drops", JavaPlugin.getPlugin(mcMMO.class));
+    private static boolean isBonusEligible(@NotNull Material type, boolean onlyRewardBlocks) {
+        if (onlyRewardBlocks && !type.isBlock()) return false;
+        GeneralConfig config = mcMMO.p.getGeneralConfig();
+        return config.getDoubleDropsEnabled(PrimarySkillType.MINING, type)
+                || config.getDoubleDropsEnabled(PrimarySkillType.HERBALISM, type)
+                || config.getDoubleDropsEnabled(PrimarySkillType.WOODCUTTING, type);
     }
 }
