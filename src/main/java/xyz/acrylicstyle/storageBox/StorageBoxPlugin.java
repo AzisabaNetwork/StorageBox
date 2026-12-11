@@ -40,7 +40,7 @@ import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import xyz.acrylicstyle.storageBox.gui.ShopScreen;
-import xyz.acrylicstyle.storageBox.listener.McMMOListener;
+import xyz.acrylicstyle.storageBox.listener.BlockDropCollector;
 import xyz.acrylicstyle.storageBox.listener.McMMOReplantGuard;
 import xyz.acrylicstyle.storageBox.listener.MyPetListener;
 import xyz.acrylicstyle.storageBox.network.PacketListener;
@@ -106,12 +106,13 @@ public class StorageBoxPlugin extends JavaPlugin implements Listener {
             } else {
                 getLogger().info("MyPet is not enabled, skipping event registration");
             }
+            // with or without mcMMO; it adds mcMMO's bonus drops while mcMMO is enabled
+            Bukkit.getPluginManager().registerEvents(new BlockDropCollector(), this);
             if (Bukkit.getPluginManager().isPluginEnabled("mcMMO")) {
-                Bukkit.getPluginManager().registerEvents(new McMMOListener(), this);
                 // registered after mcMMO's own listeners, so its MONITOR handler runs after mcMMO's replant
                 Bukkit.getPluginManager().registerEvents(new McMMOReplantGuard(this), this);
             } else {
-                getLogger().info("mcMMO is not enabled, skipping event registration");
+                getLogger().info("mcMMO is not enabled, skipping replant guard registration");
             }
         });
     }

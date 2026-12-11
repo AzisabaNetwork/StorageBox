@@ -1,8 +1,6 @@
 package xyz.acrylicstyle.storageBox.listener;
 
-import com.gmail.nossr50.config.GeneralConfig;
-import com.gmail.nossr50.datatypes.skills.PrimarySkillType;
-import com.gmail.nossr50.mcMMO;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Item;
@@ -18,6 +16,7 @@ import org.jetbrains.annotations.NotNull;
 import xyz.acrylicstyle.storageBox.utils.StorageBox;
 import xyz.acrylicstyle.storageBox.utils.StorageBoxUtils;
 
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -25,24 +24,31 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Puts block drops straight into the breaking player's Storage Boxes, with mcMMO's bonus drops.
+ * Puts block drops straight into the breaking player's Storage Boxes, with mcMMO's bonus drops when mcMMO runs.
  * <p>
- * Current mcMMO (2.2+, the versions for 1.21.x) adds the bonus to the drop stacks itself in its LOWEST
- * {@link BlockDropItemEvent} handler and removes the metadata there, so by the time this NORMAL handler runs the
- * amounts are final and no metadata is left. Old mcMMO (1.15.2 era) handled the metadata later; for it the bonus is
- * added here and the metadata removed, so mcMMO does not drop the bonus items on the ground as well.
+ * This works without mcMMO: it used to be registered only when mcMMO was enabled at startup, so drops stopped going
+ * into boxes whenever mcMMO was missing or had failed to start.
+ * <p>
+ * Current mcMMO (2.2+) adds the bonus to the drop stacks itself in its LOWEST handler and removes the metadata there,
+ * so by the time this NORMAL handler runs the amounts are final and no metadata is left. Old mcMMO handled the
+ * metadata later; for it the bonus is added here and the metadata removed, so it does not drop the bonus as well.
+ * <p>
+ * Like before 1.8.1, cancelled events are handled too.
  */
-public class McMMOListener implements Listener {
+public class BlockDropCollector implements Listener {
+    private static final String MCMMO = "mcMMO";
     private static final String BONUS_DROPS_KEY = "mcMMO: Double Drops";
 
-    @EventHandler(ignoreCancelled = true)
-    public void onBlockDropItemMcMMO(@NotNull BlockDropItemEvent e) {
+    @EventHandler
+    public void onBlockDropItem(@NotNull BlockDropItemEvent e) {
         Player player = e.getPlayer();
         List<Item> items = e.getItems();
         if (items.isEmpty()) return;
 
         Block block = e.getBlock();
-        List<MetadataValue> bonusMeta = block.getMetadata(BONUS_DROPS_KEY);
+        Plugin mcmmo = Bukkit.getPluginManager().getPlugin(MCMMO);
+        boolean mcmmoEnabled = mcmmo != null && mcmmo.isEnabled();
+        List<MetadataValue> bonusMeta = mcmmoEnabled ? block.getMetadata(BONUS_DROPS_KEY) : Collections.<MetadataValue>emptyList();
         int bonusCount = bonusMeta.isEmpty() ? 0 : Math.max(0, bonusMeta.get(0).asInt());
         boolean onlyRewardBlocks = false;
         if (bonusCount > 0) {
@@ -68,7 +74,10 @@ public class McMMOListener implements Listener {
             if (storageBox == null) continue; // leave it to drop normally
 
             long amount = stack.getAmount();
-            if (bonusCount > 0 && isBonusEligible(stack.getType(), onlyRewardBlocks)) amount += bonusCount;
+            if (bonusCount > 0 && (!onlyRewardBlocks || stack.getType().isBlock())
+                    && McMMODoubleDrops.isEnabled(stack.getType())) {
+                amount += bonusCount;
+            }
 
             StorageBox box = storageBox.getValue();
             box.setAmount(box.getAmount() + amount);
@@ -78,17 +87,6 @@ public class McMMOListener implements Listener {
             collected = true;
         }
 
-        if (collected && !bonusMeta.isEmpty()) {
-            Plugin mcmmo = mcMMO.p;
-            if (mcmmo != null) block.removeMetadata(BONUS_DROPS_KEY, mcmmo);
-        }
-    }
-
-    private static boolean isBonusEligible(@NotNull Material type, boolean onlyRewardBlocks) {
-        if (onlyRewardBlocks && !type.isBlock()) return false;
-        GeneralConfig config = mcMMO.p.getGeneralConfig();
-        return config.getDoubleDropsEnabled(PrimarySkillType.MINING, type)
-                || config.getDoubleDropsEnabled(PrimarySkillType.HERBALISM, type)
-                || config.getDoubleDropsEnabled(PrimarySkillType.WOODCUTTING, type);
+        if (collected && !bonusMeta.isEmpty()) block.removeMetadata(BONUS_DROPS_KEY, mcmmo);
     }
 }

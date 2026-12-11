@@ -96,7 +96,7 @@ public final class McMMOReplantGuard implements Listener {
         restore(e.getPlayer());
     }
 
-    /** Runs before {@link McMMOListener} collects the harvest, so the restored box receives it. */
+    /** Runs before {@link BlockDropCollector} collects the harvest, so the restored box receives it. */
     @EventHandler(priority = EventPriority.LOWEST)
     public void onBlockDropItem(@NotNull BlockDropItemEvent e) {
         restore(e.getPlayer());
