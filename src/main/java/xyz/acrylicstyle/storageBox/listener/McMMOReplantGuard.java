@@ -34,6 +34,10 @@ import java.util.*;
  * This listener remembers the Storage Boxes of the affected materials right before mcMMO runs and, if one of them
  * disappeared, puts it back with one item taken out of it instead: the replant costs one seed from the box, as it
  * would from a plain stack. Every check looks the box up by its id first, so a box is never given back twice.
+ * <p>
+ * The Azisaba build of mcMMO takes the seed out of the box itself, by lowering {@code storagebox:amount} in the
+ * box's persistent data. The box is then still there with a smaller amount, and this listener only redraws its
+ * name and lore, which mcMMO does not know about.
  */
 public final class McMMOReplantGuard implements Listener {
     /** crop block -> item mcMMO consumes to replant it (mirrors HerbalismManager#processGreenThumbPlants) */
@@ -132,7 +136,8 @@ public final class McMMOReplantGuard implements Listener {
             StorageBoxItemInfo info = StorageBoxItemInfo.read(item);
             if (info == null) continue;
             if (snapshot == null) snapshot = new Snapshot();
-            snapshot.boxes.add(new Entry(slot == storage.length ? OFF_HAND : slot, item.clone(), info.getId(), info.getType()));
+            snapshot.boxes.add(new Entry(slot == storage.length ? OFF_HAND : slot, item.clone(), info.getId(),
+                    info.getType(), info.getAmount()));
         }
         UUID uuid = player.getUniqueId();
         if (snapshot == null) {
@@ -156,7 +161,17 @@ public final class McMMOReplantGuard implements Listener {
         PlayerInventory inventory = player.getInventory();
         for (Iterator<Entry> it = snapshot.boxes.iterator(); it.hasNext(); ) {
             Entry entry = it.next();
-            if (isStillThere(inventory, entry)) continue;
+            int slot = findSlot(inventory, entry);
+            if (slot != NOT_FOUND) {
+                ItemStack current = inventory.getItem(slot);
+                StorageBoxItemInfo info = current == null ? null : StorageBoxItemInfo.read(current);
+                if (info == null || info.getAmount() == entry.amount) continue;
+                // A patched mcMMO takes the seed out of the box's persistent data: redraw its name and lore
+                it.remove();
+                StorageBox box = StorageBox.getStorageBox(current);
+                if (box != null) inventory.setItem(slot, box.getItemStack());
+                continue;
+            }
             it.remove(); // handled: never give the same box back twice
 
             StorageBox box = StorageBox.getStorageBox(entry.original);
@@ -168,9 +183,9 @@ public final class McMMOReplantGuard implements Listener {
                 chargeElsewhere(inventory, entry.type);
             }
             ItemStack restored = box.getItemStack();
-            ItemStack current = getSlot(inventory, entry.slot);
+            ItemStack current = inventory.getItem(entry.slot);
             if (current == null || current.getType().isAir()) {
-                setSlot(inventory, entry.slot, restored);
+                inventory.setItem(entry.slot, restored);
             } else {
                 for (ItemStack leftover : inventory.addItem(restored).values()) {
                     player.getWorld().dropItem(player.getLocation(), leftover);
@@ -180,19 +195,25 @@ public final class McMMOReplantGuard implements Listener {
         if (snapshot.boxes.isEmpty()) pending.remove(player.getUniqueId());
     }
 
-    /** @return whether the box (by id, or by its slot for legacy boxes without one) is still in the inventory */
-    private static boolean isStillThere(@NotNull PlayerInventory inventory, @NotNull Entry entry) {
+    /**
+     * @return the inventory slot the box is in now (looked up by id, or at its old slot for legacy boxes without
+     *         one), or {@link #NOT_FOUND} when it is gone
+     */
+    private static int findSlot(@NotNull PlayerInventory inventory, @NotNull Entry entry) {
         if (entry.id == null) {
-            ItemStack current = getSlot(inventory, entry.slot);
-            return current != null && current.getAmount() >= entry.original.getAmount()
+            ItemStack current = inventory.getItem(entry.slot);
+            boolean there = current != null && current.getAmount() >= entry.original.getAmount()
                     && StorageBoxItemInfo.read(current) != null;
+            return there ? entry.slot : NOT_FOUND;
         }
-        for (ItemStack item : inventory.getContents()) {
+        ItemStack[] contents = inventory.getContents();
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack item = contents[i];
             if (item == null || item.getType() != entry.original.getType()) continue;
             StorageBoxItemInfo info = StorageBoxItemInfo.read(item);
-            if (info != null && entry.id.equals(info.getId())) return true;
+            if (info != null && entry.id.equals(info.getId())) return i;
         }
-        return false;
+        return NOT_FOUND;
     }
 
     private static void chargeElsewhere(@NotNull PlayerInventory inventory, @NotNull Material type) {
@@ -211,16 +232,9 @@ public final class McMMOReplantGuard implements Listener {
         }
     }
 
-    private static final int OFF_HAND = -1;
-
-    private static @Nullable ItemStack getSlot(@NotNull PlayerInventory inventory, int slot) {
-        return slot == OFF_HAND ? inventory.getItemInOffHand() : inventory.getItem(slot);
-    }
-
-    private static void setSlot(@NotNull PlayerInventory inventory, int slot, @NotNull ItemStack item) {
-        if (slot == OFF_HAND) inventory.setItemInOffHand(item);
-        else inventory.setItem(slot, item);
-    }
+    /** the off hand's index in {@link PlayerInventory#getContents()} and {@link PlayerInventory#setItem(int, ItemStack)} */
+    private static final int OFF_HAND = 40;
+    private static final int NOT_FOUND = -1;
 
     private static final class Snapshot {
         final List<Entry> boxes = new ArrayList<>(2);
@@ -231,12 +245,14 @@ public final class McMMOReplantGuard implements Listener {
         final ItemStack original;
         final @Nullable UUID id;
         final @Nullable Material type;
+        final long amount;
 
-        Entry(int slot, @NotNull ItemStack original, @Nullable UUID id, @Nullable Material type) {
+        Entry(int slot, @NotNull ItemStack original, @Nullable UUID id, @Nullable Material type, long amount) {
             this.slot = slot;
             this.original = original;
             this.id = id;
             this.type = type;
+            this.amount = amount;
         }
     }
 }
